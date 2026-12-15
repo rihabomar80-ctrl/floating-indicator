@@ -82,17 +82,17 @@ class OverlayService : Service() {
         startForeground(1, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
     }
 
-    private fun addBubble() {
+      private fun addBubble() {
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val size = (70 * resources.displayMetrics.density).toInt()
-        shape = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor(colors["waiting"]))
-        }
+        val waitingColor = android.graphics.Color.parseColor("#374151")
+        shape = GradientDrawable()
+        shape.shape = GradientDrawable.OVAL
+        shape.setColor(waitingColor)
         bubble = View(this).apply {
             background = shape
             alpha = 0.5f
-        }
+        }  
         val lp = WindowManager.LayoutParams(
             size, size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
