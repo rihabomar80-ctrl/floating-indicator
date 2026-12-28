@@ -44,13 +44,18 @@ async function plan(key, bitmaps, audio, duration) {
   }
   parts.push({inline_data: {mime_type: audio.type || 'audio/mpeg', data: await b64(audio)}});
   parts.push({text: `You are a professional short-video editor. The audio is ${duration.toFixed(1)} seconds. Listen to it. Return JSON only: {"shots":[{"image":0,"start":0}],"captions":[{"start":0,"end":1.5,"text":""}]}. Shots: match images to the story, strongest first, 1.5-5s each. Captions: the exact spoken words in their original language, max 4 words each, with accurate times in seconds.`});
-  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
-    body: JSON.stringify({contents: [{parts}], generationConfig: {responseMimeType: 'application/json'}})
-  });
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error.message);
+  const body = JSON.stringify({contents: [{parts}], generationConfig: {responseMimeType: 'application/json'}});
+  let j, error;
+  for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']) {
+    say('⏳ نجرب ' + model + ' ...');
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST', headers: {'Content-Type': 'application/json', 'x-goog-api-key': key}, body});
+    j = await r.json();
+    if (r.ok) { error = null; break; }
+    error = j.error.message;
+    if (![404, 429, 500, 503].includes(r.status)) break;
+  }
+  if (error) throw new Error(error);
   const p = JSON.parse(j.candidates[0].content.parts.map(x => x.text || '').join(''));
   p.shots = p.shots.filter(s => bitmaps[s.image]).sort((a, b) => a.start - b.start);
   if (!p.shots.length) throw new Error('عاود جرب');
@@ -92,7 +97,10 @@ $('go').onclick = async () => {
   $('out').innerHTML = '';
   try {
     say('⏳ الذكاء الاصطناعي يسمع ويتفرج...');
-    const bitmaps = await Promise.all(files.map(f => createImageBitmap(f)));
+    const loaded = await Promise.all(files.map(f => createImageBitmap(f).catch(() => null)));
+    const bitmaps = loaded.filter(Boolean);
+    const bad = files.filter((f, i) => !loaded[i]).map(f => f.name).join('، ');
+    if (!bitmaps.length) throw new Error('حتى صورة ما تحلت: ' + bad);
     const buffer = await ac.decodeAudioData(await audio.arrayBuffer());
     const p = await plan(key, bitmaps, audio, buffer.duration);
 
@@ -125,7 +133,7 @@ $('go').onclick = async () => {
     const url = URL.createObjectURL(new Blob(chunks, {type}));
     canvas.hidden = true;
     $('out').innerHTML = `<video src="${url}" controls playsinline></video><a href="${url}" download="video.${type.split('/')[1]}">⬇️ نزّل الفيديو</a>`;
-    say('✅ حاضر');
+    say('✅ حاضر' + (bad ? ' (صور ما تحلتش: ' + bad + ')' : ''));
   } catch (e) {
     say('❌ ' + e.message);
   }
