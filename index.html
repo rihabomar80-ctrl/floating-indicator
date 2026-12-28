@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مونتاج</title>
+<style>
+body{font-family:sans-serif;background:#111;color:#eee;max-width:420px;margin:auto;padding:16px}
+label{display:block;margin:14px 0 4px}
+input,button{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #555;background:#222;color:#eee;font-size:16px}
+button{background:#e0245e;border:0;margin-top:16px}
+canvas,video{width:100%;margin-top:14px;border-radius:10px}
+a{display:block;color:#ff0;margin-top:10px;font-size:18px}
+</style>
+</head>
+<body>
+<h2>🎬 مونتاج بالذكاء الاصطناعي</h2>
+<label>مفتاح Gemini</label><input id="key" type="password">
+<label>🖼️ الصور</label><input id="imgs" type="file" accept="image/*" multiple>
+<label>🎙️ التسجيل</label><input id="aud" type="file" accept="audio/*">
+<button id="go">منتج الفيديو</button>
+<p id="st"></p>
+<canvas id="c" width="720" height="1280" hidden></canvas>
+<div id="out"></div>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('st').textContent = t;
+try { $('key').value = localStorage.getItem('gk') || ''; } catch (e) {}
+
+const b64 = blob => new Promise(res => {
+  const r = new FileReader();
+  r.onload = () => res(r.result.split(',')[1]);
+  r.readAsDataURL(blob);
+});
+
+async function plan(key, bitmaps, audio, duration) {
+  const parts = [];
+  for (let i = 0; i < bitmaps.length; i++) {
+    const b = bitmaps[i], k = 640 / Math.max(b.width, b.height);
+    const c = document.createElement('canvas');
+    c.width = b.width * k; c.height = b.height * k;
+    c.getContext('2d').drawImage(b, 0, 0, c.width, c.height);
+    parts.push({text: 'Image ' + i}, {inline_data: {mime_type: 'image/jpeg', data: c.toDataURL('image/jpeg', .8).split(',')[1]}});
+  }
+  parts.push({inline_data: {mime_type: audio.type || 'audio/mpeg', data: await b64(audio)}});
+  parts.push({text: `You are a professional short-video editor. The audio is ${duration.toFixed(1)} seconds. Listen to it. Return JSON only: {"shots":[{"image":0,"start":0}],"captions":[{"start":0,"end":1.5,"text":""}]}. Shots: match images to the story, strongest first, 1.5-5s each. Captions: the exact spoken words in their original language, max 4 words each, with accurate times in seconds.`});
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
+    body: JSON.stringify({contents: [{parts}], generationConfig: {responseMimeType: 'application/json'}})
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error.message);
+  const p = JSON.parse(j.candidates[0].content.parts.map(x => x.text || '').join(''));
+  p.shots = p.shots.filter(s => bitmaps[s.image]).sort((a, b) => a.start - b.start);
+  if (!p.shots.length) throw new Error('عاود جرب');
+  p.shots[0].start = 0;
+  return p;
+}
+
+function draw(g, p, bitmaps, t, duration) {
+  let i = 0;
+  while (i + 1 < p.shots.length && p.shots[i + 1].start <= t) i++;
+  const shot = (n, alpha) => {
+    const s = p.shots[n], b = bitmaps[s.image];
+    const end = n + 1 < p.shots.length ? p.shots[n + 1].start : duration;
+    const q = Math.min(1, (t - s.start) / (end - s.start));
+    const k = Math.max(720 / b.width, 1280 / b.height) * (1 + .12 * (n % 2 ? 1 - q : q));
+    g.globalAlpha = alpha;
+    g.drawImage(b, (720 - b.width * k) / 2, (1280 - b.height * k) / 2, b.width * k, b.height * k);
+    g.globalAlpha = 1;
+  };
+  const fade = (t - p.shots[i].start) / .4;
+  if (i && fade < 1) { shot(i - 1, 1); shot(i, fade); } else shot(i, 1);
+  const cap = p.captions.find(c => t >= c.start && t < c.end);
+  if (cap) {
+    g.font = 'bold 52px sans-serif'; g.textAlign = 'center';
+    g.lineWidth = 10; g.lineJoin = 'round'; g.strokeStyle = '#000'; g.fillStyle = '#fff';
+    g.direction = /[\u0600-\u06FF]/.test(cap.text) ? 'rtl' : 'ltr';
+    g.strokeText(cap.text, 360, 930, 660);
+    g.fillText(cap.text, 360, 930, 660);
+  }
+}
+
+$('go').onclick = async () => {
+  const key = $('key').value.trim(), files = [...$('imgs').files], audio = $('aud').files[0];
+  if (!key || !files.length || !audio) return say('عمّر المفتاح والصور والتسجيل');
+  try { localStorage.setItem('gk', key); } catch (e) {}
+  const ac = new AudioContext();
+  ac.resume();
+  $('go').disabled = true;
+  $('out').innerHTML = '';
+  try {
+    say('⏳ الذكاء الاصطناعي يسمع ويتفرج...');
+    const bitmaps = await Promise.all(files.map(f => createImageBitmap(f)));
+    const buffer = await ac.decodeAudioData(await audio.arrayBuffer());
+    const p = await plan(key, bitmaps, audio, buffer.duration);
+
+    say('🎬 يصنع في الفيديو، خلي الصفحة محلولة');
+    const canvas = $('c'), g = canvas.getContext('2d');
+    canvas.hidden = false;
+    draw(g, p, bitmaps, 0, buffer.duration);
+    const dest = ac.createMediaStreamDestination();
+    const src = ac.createBufferSource();
+    src.buffer = buffer; src.connect(dest);
+    const stream = new MediaStream([...canvas.captureStream(30).getTracks(), ...dest.stream.getTracks()]);
+    const type = MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm';
+    const rec = new MediaRecorder(stream, {mimeType: type, videoBitsPerSecond: 6e6});
+    const chunks = [];
+    rec.ondataavailable = e => chunks.push(e.data);
+    const done = new Promise(res => rec.onstop = res);
+    await ac.resume();
+    rec.start();
+    const t0 = ac.currentTime;
+    src.start();
+    const tick = () => {
+      const t = ac.currentTime - t0;
+      if (t >= buffer.duration) return rec.stop();
+      draw(g, p, bitmaps, t, buffer.duration);
+      requestAnimationFrame(tick);
+    };
+    tick();
+    await done;
+
+    const url = URL.createObjectURL(new Blob(chunks, {type}));
+    canvas.hidden = true;
+    $('out').innerHTML = `<video src="${url}" controls playsinline></video><a href="${url}" download="video.${type.split('/')[1]}">⬇️ نزّل الفيديو</a>`;
+    say('✅ حاضر');
+  } catch (e) {
+    say('❌ ' + e.message);
+  }
+  $('go').disabled = false;
+};
+</script>
+</body>
+</html>
